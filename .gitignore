@@ -8,3 +8,15 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Local secrets and runtime state
+.env
+data/
+logs/
+
+# Streamlit local state
+.streamlit/
+
+.env
+data/
+logs/.streamlit/

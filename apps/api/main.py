@@ -1,38 +1,32 @@
-# apps/api/main.py
+import asyncio
 import logging
 from contextlib import asynccontextmanager
-from typing import Dict, Any
+from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+import uvicorn
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-import uvicorn
 
-# ---------------------------
-# Structured logging setup
-# ---------------------------
+from apps.api.db.crud import get_all_workflows
+from apps.api.db.database import AsyncSessionLocal, init_db
+from apps.api.services.workflow_executor import run_incident_workflow
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s - %(message)s",
 )
 logger = logging.getLogger("sentinal-api")
 
-# ---------------------------
-# Lifespan (for DB init etc.)
-# ---------------------------
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: create SQLite tables (placeholder)
     logger.info("Starting Sentinal OpsCenter API")
-    from apps.api.db.database import init_db
     await init_db()
     yield
-    # Shutdown: close connections, etc.
     logger.info("Shutting down Sentinal OpsCenter API")
 
-# ---------------------------
-# FastAPI app
-# ---------------------------
+
 app = FastAPI(
     title="Sentinal OpsCenter API",
     description="Autonomous AI Incident Resolution",
@@ -40,41 +34,51 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Allow Streamlit dashboard to call this backend
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Restrict in production
+    allow_origins=["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# ---------------------------
-# Health check endpoint
-# ---------------------------
+
+class WebhookPayload(BaseModel):
+    event: str
+    data: dict[str, Any]
+
+
 @app.get("/health")
-async def health_check() -> Dict[str, str]:
+async def health_check() -> dict[str, str]:
     logger.info("Health check called")
     return {"status": "alive", "service": "sentinal-opscenter"}
 
-# ---------------------------
-# Webhook endpoint (placeholder)
-# ---------------------------
-class WebhookPayload(BaseModel):
-    event: str
-    data: Dict[str, Any]
 
 @app.post("/webhook")
-async def receive_webhook(payload: WebhookPayload, request: Request):
-    """
-    Async webhook route for GitHub / alert managers.
-    Will trigger LangGraph workflows in Iteration 2+.
-    """
-    logger.info(f"Received webhook: {payload.event}")
-    # TODO: queue workflow (Iteration 2)
+async def receive_webhook(payload: WebhookPayload, request: Request) -> dict[str, str]:
+    logger.info("Received webhook: %s from %s", payload.event, request.client.host if request.client else "unknown")
+    asyncio.create_task(run_incident_workflow(payload.event, payload.data))
     return {"status": "accepted", "event": payload.event}
 
-# ---------------------------
-# For local run (not used in Docker, but helpful for debug)
-# ---------------------------
+
+@app.get("/workflows")
+async def list_workflows(limit: int = 10) -> list[dict[str, Any]]:
+    async with AsyncSessionLocal() as db:
+        workflows = await get_all_workflows(db, limit=limit)
+        return [
+            {
+                "id": workflow.id,
+                "status": workflow.status,
+                "event_type": workflow.event_type,
+                "plan": workflow.plan,
+                "findings": workflow.findings,
+                "fix_proposal": workflow.fix_proposal,
+                "current_step": workflow.current_step,
+                "error": workflow.error,
+                "created_at": workflow.created_at.isoformat(),
+            }
+            for workflow in workflows
+        ]
+
+
 if __name__ == "__main__":
     uvicorn.run("apps.api.main:app", host="0.0.0.0", port=8000, reload=True)
